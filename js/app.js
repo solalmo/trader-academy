@@ -9,7 +9,9 @@
   let state;
   try { state = Object.assign({}, def, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { state = Object.assign({}, def); }
   app.state = state;
-  app.save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+  const saveLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
+  let inSync = false, pushT = null;
+  app.save = () => { saveLocal(); if (!inSync && app.cloudSync) { clearTimeout(pushT); pushT = setTimeout(() => app.cloudSync(true), 2500); } };
 
   const today = () => new Date().toISOString().slice(0, 10);
   function bumpStreak() {
@@ -135,7 +137,7 @@
       <a class="card wotd" href="#/lex" style="display:block"><span class="pill">${w.cat}</span><h4>${esc(w.w)}</h4><div style="font-size:15px;line-height:1.4">${esc(w.d)}</div><div class="mut" style="font-size:13px;margin-top:6px">💬 ${esc(w.ex)}</div></a>
       <h2>Ta progression</h2>
       <div class="card lvls">${TA.LEVELS.map((lv) => { const p = lvlProgress(lv.id), C = 2 * Math.PI * 26; return `<a class="ring" href="#/path"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,.15)" stroke-width="7"/><circle cx="32" cy="32" r="26" fill="none" stroke="${lv.color}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}" transform="rotate(-90 32 32)" style="transition:stroke-dashoffset 1s"/><text x="32" y="38" text-anchor="middle" font-size="18">${lv.emoji}</text></svg><b>${lv.name}</b><small class="mut">${Math.round(p * 100)} %</small></a>`; }).join('')}</div>
-      <a class="card" href="#/sync" style="display:flex;gap:12px;align-items:center;margin-top:16px"><span style="font-size:30px">🔗</span><div><b>Relier iPhone et Chromebook</b><div class="mut" style="font-size:13px">Fusionne ta progression entre tes appareils.</div></div></a>
+      <a class="card" href="#/sync" style="display:flex;gap:12px;align-items:center;margin-top:16px"><span style="font-size:30px">🔗</span><div><b>Relier iPhone et Chromebook</b><div class="mut" style="font-size:13px">${state.syncId ? '☁️ Synchro automatique activée' : 'Synchronise ta progression entre tes appareils.'}</div></div></a>
       ${standalone ? '' : `<a class="card" href="#/install" style="display:flex;gap:12px;align-items:center;margin-top:16px"><span style="font-size:30px">📲</span><div><b>Installe l'app</b><div class="mut" style="font-size:13px">Sur ton iPhone et ton Chromebook, en plein écran.</div></div></a>`}
     </div>`;
     requestAnimationFrame(() => setTimeout(() => { const i = $('.xpbar i'); if (i) i.style.width = i.dataset.w + '%'; }, 80));
@@ -494,13 +496,52 @@
     if (o.sim && (!state.sim || (o.sim.trades || []).length > (state.sim.trades || []).length)) state.sim = o.sim;
     app.save();
   }
+  /* ----- Synchro automatique en ligne (Supabase) ----- */
+  const CL = TA.CLOUD || {};
+  const cloudReady = () => !!(CL.url && CL.key);
+  const cloudOn = () => cloudReady() && !!state.syncId;
+  const ALPH = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const newCode = () => { const a = new Uint32Array(12); crypto.getRandomValues(a); return Array.from(a, (x) => ALPH[x % ALPH.length]).join(''); };
+  const fmtCode = (c) => (c || '').replace(/(.{4})(?=.)/g, '$1-');
+  const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  function packObj() { const d = {}; Object.entries(state.done).forEach(([k, v]) => (d[k] = v.stars)); return { v: 1, x: state.xp, d, s: Object.keys(state.seen), k: Object.keys(state.known), st: state.streak, l: state.lastDay, df: state.defi, sim: state.sim, t: Date.now() }; }
+  async function rpc(fn, body) {
+    const r = await fetch(CL.url.replace(/\/$/, '') + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { apikey: CL.key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const t = await r.text(); return t ? JSON.parse(t) : null;
+  }
+  let syncing = false;
+  app.cloudSync = async (silent) => {
+    if (!cloudOn() || syncing || !navigator.onLine) return false;
+    syncing = true; inSync = true;
+    try {
+      const before = JSON.stringify(packObj().d) + state.xp + Object.keys(state.seen).length + Object.keys(state.known).length;
+      const remote = await rpc('get_progress', { p_k: state.syncId });
+      if (remote && remote.v === 1) merge(remote);
+      await rpc('save_progress', { p_k: state.syncId, p_data: packObj() });
+      state.lastSync = Date.now(); state.syncErr = ''; saveLocal();
+      const after = JSON.stringify(packObj().d) + state.xp + Object.keys(state.seen).length + Object.keys(state.known).length;
+      if (before !== after) { if (!silent) app.toast('Progression synchronisée ☁️'); const pg = (location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]; if (['home', 'path', 'profile', 'videos', 'lex'].includes(pg)) route(); }
+      else if (!silent) app.toast('Tout est à jour ☁️');
+      return true;
+    } catch (e) { state.syncErr = String(e.message || e); saveLocal(); if (!silent) app.toast('Synchro impossible pour le moment 📶'); return false; }
+    finally { syncing = false; inSync = false; }
+  };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') app.cloudSync(true); });
+  window.addEventListener('online', () => app.cloudSync(true));
+  setTimeout(() => app.cloudSync(true), 800);
+
   app.pack = packState;
   PAGES.sync = (arg) => {
     const link = () => location.origin + location.pathname + '#/sync/' + packState();
     let incoming = null;
     if (arg) { try { incoming = unpack(arg); } catch (e) { incoming = null; } }
     const inc = incoming ? `<div class="card" style="border-color:rgba(34,197,94,.5);margin-bottom:16px"><b>📥 Progression reçue</b><div class="mut" style="margin:6px 0 12px;font-size:14px">${Object.keys(incoming.d || {}).length} leçons · ${incoming.x || 0} XP · ${(incoming.s || []).length} vidéos · ${(incoming.k || []).length} mots</div><button class="btn green full" id="mg">Fusionner avec cet appareil</button></div>` : '';
-    root.innerHTML = `<div class="page"><div class="row" style="justify-content:space-between"><h1>Relier <span class="gt">mes appareils</span></h1><a class="x" href="#/home">✕</a></div>
+    const t = state.lastSync ? new Date(state.lastSync).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+    const auto = !cloudReady() ? '' : state.syncId
+      ? `<div class="card" style="border-color:rgba(34,211,238,.45);margin-bottom:18px"><b>☁️ Synchro automatique activée</b><div class="mut" style="font-size:13.5px;margin:6px 0 10px">Ta progression se met à jour toute seule sur tous tes appareils reliés.<br>Dernière synchro : ${t}${state.syncErr ? ' · ⚠️ ' + esc(state.syncErr) : ''}</div><div class="mut" style="font-size:13px;font-weight:700">Ton code (à taper sur l'autre appareil)</div><div style="font-size:28px;font-weight:900;letter-spacing:2px;margin:4px 0 12px" class="gt">${fmtCode(state.syncId)}</div><div class="grid2"><button class="btn" id="cs">🔄 Synchroniser</button><button class="btn ghost" id="cc">📋 Copier le code</button></div><button class="chip" id="cx" style="margin-top:12px">Déconnecter cet appareil</button></div>`
+      : `<div class="card" style="border-color:rgba(34,211,238,.45);margin-bottom:18px"><b>☁️ Synchro automatique</b><div class="mut" style="font-size:13.5px;margin:6px 0 12px">Active-la sur un appareil, puis tape le code sur l'autre. Ensuite tout se synchronise tout seul.</div><button class="btn full" id="ca">✨ Activer sur cet appareil</button><div class="mut" style="text-align:center;margin:12px 0 8px;font-size:13px">— ou, si tu as déjà un code —</div><div class="calcin"><input id="cj" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" style="font-size:18px;letter-spacing:1px"></div><button class="btn green full" id="cjb" style="margin-top:10px">🔗 Relier avec ce code</button></div>`;
+    root.innerHTML = `<div class="page"><div class="row" style="justify-content:space-between"><h1>Relier <span class="gt">mes appareils</span></h1><a class="x" href="#/home">✕</a></div>${auto}${cloudReady() ? '<h2 style="margin-top:6px">📴 Sans internet (manuel)</h2>' : ''}
       <p class="mut" style="margin:0 0 16px">Ta progression est fusionnée : tu gardes le meilleur des deux appareils (leçons, étoiles, XP, vidéos, mots). Rien n'est envoyé sur internet.</p>${inc}
       <h2>1️⃣ Sur l'appareil où tu as progressé</h2>
       <button class="btn full" id="sh">📤 Envoyer ma progression</button>
@@ -511,6 +552,14 @@
       <textarea class="search" id="code" rows="3" placeholder="Colle le code ou le lien ici" style="resize:none;font-size:14px"></textarea>
       <button class="btn green full" id="imp" style="margin-top:10px" disabled>📥 Recevoir la progression</button>
       <div class="card" style="margin-top:18px;font-size:13.5px;line-height:1.5">💡 <b>Astuce iPhone :</b> l'app de l'écran d'accueil et Safari ne partagent pas leurs données. Colle toujours le code <b>dans l'app</b> elle-même. Fais un échange dans les deux sens de temps en temps pour garder les deux à jour.</div></div>`;
+    const bindAuto = () => {
+      const ca = $('#ca'); if (ca) ca.onclick = async () => { state.syncId = newCode(); saveLocal(); const ok = await app.cloudSync(true); app.toast(ok ? 'Synchro activée ☁️' : 'Code créé, synchro dès que possible 📶'); route(); };
+      const cjb = $('#cjb'); if (cjb) cjb.onclick = async () => { const c = normCode($('#cj').value); if (c.length !== 12) return app.toast('Le code fait 12 caractères 🤔'); state.syncId = c; saveLocal(); const ok = await app.cloudSync(true); if (ok) { app.sfx('win'); app.confetti(); app.toast('Appareils reliés ✅'); } else app.toast('Code enregistré, synchro dès que possible 📶'); route(); };
+      const cs = $('#cs'); if (cs) cs.onclick = async () => { await app.cloudSync(false); route(); };
+      const cc = $('#cc'); if (cc) cc.onclick = async () => { try { await navigator.clipboard.writeText(fmtCode(state.syncId)); app.toast('Code copié 📋'); } catch (e) { prompt('Ton code :', fmtCode(state.syncId)); } };
+      const cx = $('#cx'); if (cx) cx.onclick = () => { if (confirm('Déconnecter cet appareil ? Ta progression reste sur l\'appareil.')) { state.syncId = ''; saveLocal(); route(); } };
+    };
+    bindAuto();
     if (incoming) $('#mg').onclick = () => { merge(incoming); app.sfx('win'); app.confetti(); app.toast('Progression fusionnée ✅'); history.replaceState(null, '', '#/home'); route(); };
     else if (arg) app.toast('Code invalide 🤔');
     $('#sh').onclick = async () => {
