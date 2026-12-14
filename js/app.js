@@ -135,6 +135,7 @@
       <a class="card wotd" href="#/lex" style="display:block"><span class="pill">${w.cat}</span><h4>${esc(w.w)}</h4><div style="font-size:15px;line-height:1.4">${esc(w.d)}</div><div class="mut" style="font-size:13px;margin-top:6px">💬 ${esc(w.ex)}</div></a>
       <h2>Ta progression</h2>
       <div class="card lvls">${TA.LEVELS.map((lv) => { const p = lvlProgress(lv.id), C = 2 * Math.PI * 26; return `<a class="ring" href="#/path"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,.15)" stroke-width="7"/><circle cx="32" cy="32" r="26" fill="none" stroke="${lv.color}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}" transform="rotate(-90 32 32)" style="transition:stroke-dashoffset 1s"/><text x="32" y="38" text-anchor="middle" font-size="18">${lv.emoji}</text></svg><b>${lv.name}</b><small class="mut">${Math.round(p * 100)} %</small></a>`; }).join('')}</div>
+      <a class="card" href="#/sync" style="display:flex;gap:12px;align-items:center;margin-top:16px"><span style="font-size:30px">🔗</span><div><b>Relier iPhone et Chromebook</b><div class="mut" style="font-size:13px">Fusionne ta progression entre tes appareils.</div></div></a>
       ${standalone ? '' : `<a class="card" href="#/install" style="display:flex;gap:12px;align-items:center;margin-top:16px"><span style="font-size:30px">📲</span><div><b>Installe l'app</b><div class="mut" style="font-size:13px">Sur ton iPhone et ton Chromebook, en plein écran.</div></div></a>`}
     </div>`;
     requestAnimationFrame(() => setTimeout(() => { const i = $('.xpbar i'); if (i) i.style.width = i.dataset.w + '%'; }, 80));
@@ -445,6 +446,7 @@
       <div class="card" style="text-align:center;padding:24px"><div style="font-size:56px">${rk.emo}</div><h2 style="margin:6px 0 2px">Solal</h2><div class="mut">${rk.name} · ${state.xp} XP</div></div>
       <div class="grid2" style="margin-top:12px"><div class="stat"><small>Leçons finies</small><b>${Object.keys(state.done).length}/${L.length}</b></div><div class="stat"><small>Vidéos vues</small><b>${seen}/${TA.VIDEOS.length}</b></div><div class="stat"><small>Mots maîtrisés</small><b>${Object.keys(state.known).length}</b></div><div class="stat"><small>Trades simulés</small><b>${(st.trades || []).length}</b></div></div>
       <h2>Réglages</h2>${sw('tV', state.voice, '🔊 Voix dans les vidéos')}${sw('tS', state.sound, '🎵 Sons et effets')}${sw('tU', state.unlockAll, '🔓 Débloquer toutes les leçons')}
+      <a class="toggle" href="#/sync"><span>🔗 Relier mes appareils (iPhone ↔ Chromebook)</span><span>›</span></a>
       <a class="toggle" href="#/install"><span>📲 Installer l'app (iPhone / Chromebook)</span><span>›</span></a>
       <button class="chip" id="rst" style="margin-top:12px">🗑️ Remettre ma progression à zéro</button>
       <p class="mut" style="font-size:12px;margin-top:20px;line-height:1.5">⚠️ Trader Academy est un outil d'apprentissage. Le trading avec levier comporte un risque élevé de perte. Entraîne-toi en démo avant tout argent réel.</p></div>`;
@@ -465,6 +467,64 @@
 
   let deferred = null;
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; });
+
+  /* ----- Synchronisation entre appareils ----- */
+  const b64e = (str) => btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64d = (str) => decodeURIComponent(escape(atob(str.replace(/-/g, '+').replace(/_/g, '/'))));
+  function packState() {
+    const d = {}; Object.entries(state.done).forEach(([k, v]) => (d[k] = v.stars));
+    return b64e(JSON.stringify({ v: 1, x: state.xp, d, s: Object.keys(state.seen), k: Object.keys(state.known), st: state.streak, l: state.lastDay, df: state.defi, sim: state.sim, t: Date.now() }));
+  }
+  function unpack(code) {
+    code = String(code || '').trim();
+    const m = code.match(/#\/sync\/([A-Za-z0-9_-]+)/); if (m) code = m[1];
+    code = code.replace(/[^A-Za-z0-9_-]/g, '');
+    const o = JSON.parse(b64d(code)); if (!o || o.v !== 1) throw new Error('code');
+    return o;
+  }
+  function merge(o) {
+    Object.entries(o.d || {}).forEach(([k, st]) => { const p = state.done[k]; if (!p || p.stars < st) state.done[k] = { stars: st, at: Date.now() }; });
+    state.xp = Math.max(state.xp, o.x || 0);
+    (o.s || []).forEach((k) => (state.seen[k] = 1));
+    (o.k || []).forEach((k) => (state.known[k] = 1));
+    Object.assign(state.defi, o.df || {});
+    if ((o.l || '') > (state.lastDay || '')) { state.lastDay = o.l; state.streak = o.st || 0; } else if (o.l === state.lastDay) state.streak = Math.max(state.streak, o.st || 0);
+    const est = Object.values(state.done).reduce((a, v) => a + 50 + v.stars * 10, 0) + Object.keys(state.seen).length * 15 + Object.keys(state.defi).length * 60 + Object.keys(state.known).length * 2;
+    state.xp = Math.max(state.xp, est);
+    if (o.sim && (!state.sim || (o.sim.trades || []).length > (state.sim.trades || []).length)) state.sim = o.sim;
+    app.save();
+  }
+  app.pack = packState;
+  PAGES.sync = (arg) => {
+    const link = () => location.origin + location.pathname + '#/sync/' + packState();
+    let incoming = null;
+    if (arg) { try { incoming = unpack(arg); } catch (e) { incoming = null; } }
+    const inc = incoming ? `<div class="card" style="border-color:rgba(34,197,94,.5);margin-bottom:16px"><b>📥 Progression reçue</b><div class="mut" style="margin:6px 0 12px;font-size:14px">${Object.keys(incoming.d || {}).length} leçons · ${incoming.x || 0} XP · ${(incoming.s || []).length} vidéos · ${(incoming.k || []).length} mots</div><button class="btn green full" id="mg">Fusionner avec cet appareil</button></div>` : '';
+    root.innerHTML = `<div class="page"><div class="row" style="justify-content:space-between"><h1>Relier <span class="gt">mes appareils</span></h1><a class="x" href="#/home">✕</a></div>
+      <p class="mut" style="margin:0 0 16px">Ta progression est fusionnée : tu gardes le meilleur des deux appareils (leçons, étoiles, XP, vidéos, mots). Rien n'est envoyé sur internet.</p>${inc}
+      <h2>1️⃣ Sur l'appareil où tu as progressé</h2>
+      <button class="btn full" id="sh">📤 Envoyer ma progression</button>
+      <div class="mut" style="font-size:13px;margin:8px 0 0">Envoie-le-toi par message, e-mail ou AirDrop. Ou copie le code ci-dessous.</div>
+      <button class="chip" id="cp" style="margin-top:10px">📋 Copier le code</button>
+      <h2>2️⃣ Sur l'autre appareil</h2>
+      <div class="card" style="font-size:14.5px;line-height:1.5;margin-bottom:12px">Ouvre l'app (depuis l'icône de l'écran d'accueil), va dans <b>Profil → Relier mes appareils</b>, et colle le code ou le lien ici 👇</div>
+      <textarea class="search" id="code" rows="3" placeholder="Colle le code ou le lien ici" style="resize:none;font-size:14px"></textarea>
+      <button class="btn green full" id="imp" style="margin-top:10px" disabled>📥 Recevoir la progression</button>
+      <div class="card" style="margin-top:18px;font-size:13.5px;line-height:1.5">💡 <b>Astuce iPhone :</b> l'app de l'écran d'accueil et Safari ne partagent pas leurs données. Colle toujours le code <b>dans l'app</b> elle-même. Fais un échange dans les deux sens de temps en temps pour garder les deux à jour.</div></div>`;
+    if (incoming) $('#mg').onclick = () => { merge(incoming); app.sfx('win'); app.confetti(); app.toast('Progression fusionnée ✅'); history.replaceState(null, '', '#/home'); route(); };
+    else if (arg) app.toast('Code invalide 🤔');
+    $('#sh').onclick = async () => {
+      const url = link();
+      try { if (navigator.share) { await navigator.share({ title: 'Ma progression Trader Academy', text: 'Ouvre ce lien ou colle-le dans Profil → Relier mes appareils', url }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+      try { await navigator.clipboard.writeText(url); app.toast('Lien copié 📋'); } catch (e) { prompt('Copie ce lien :', url); }
+    };
+    $('#cp').onclick = async () => { const c = packState(); try { await navigator.clipboard.writeText(c); app.toast('Code copié 📋'); } catch (e) { prompt('Copie ce code :', c); } };
+    const ta = $('#code'); ta.oninput = () => { $('#imp').disabled = !ta.value.trim(); };
+    $('#imp').onclick = () => {
+      try { const o = unpack(ta.value); merge(o); app.sfx('win'); app.confetti(); app.toast('Progression fusionnée ✅'); go('#/home'); }
+      catch (e) { app.sfx('ko'); app.toast('Code invalide 🤔 Recopie-le en entier'); }
+    };
+  };
 
   PAGES.sim = () => TA.simPage(root, app);
 
